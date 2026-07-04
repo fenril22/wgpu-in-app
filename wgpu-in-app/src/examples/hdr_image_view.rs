@@ -1,5 +1,5 @@
 use super::Example;
-use app_surface::{AppSurface, SurfaceFrame};
+use app_surface::AppSurface;
 use std::borrow::Cow;
 use wgpu::PrimitiveTopology;
 use wgpu::util::DeviceExt;
@@ -12,12 +12,17 @@ pub struct HDRImageView {
 }
 
 impl HDRImageView {
-    pub fn new(app_surface: &mut AppSurface) -> Self {
-        let hdr_pixel_format = wgpu::TextureFormat::Rgba16Float;
-        // let hdr_pixel_format = wgpu::TextureFormat::Rgb10a2Unorm;
-
-        app_surface.ctx.update_config_format(hdr_pixel_format);
-        log::info!("update_config_format: Rgba16Float");
+    pub fn new_with_format(app_surface: &mut AppSurface, format_override: Option<wgpu::TextureFormat>) -> Self {
+        let target_format = if let Some(fmt) = format_override {
+            // Caller forces a specific format (e.g. offscreen Bgra8Unorm)
+            app_surface.ctx.update_config_format(fmt);
+            fmt
+        } else {
+            let hdr_pixel_format = wgpu::TextureFormat::Rgba16Float;
+            app_surface.ctx.update_config_format(hdr_pixel_format);
+            hdr_pixel_format
+        };
+        log::info!("HDRImageView target format: {:?}", target_format);
         let device = &app_surface.device;
         let queue = &app_surface.queue;
 
@@ -109,7 +114,7 @@ impl HDRImageView {
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("render"),
-                bind_group_layouts: &[Some(&bind_group_layout)],
+                bind_group_layouts: &[&bind_group_layout],
                 immediate_size: 0,
             });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -126,7 +131,7 @@ impl HDRImageView {
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: hdr_pixel_format,
+                    format: target_format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -152,21 +157,16 @@ impl HDRImageView {
 }
 
 impl Example for HDRImageView {
-    fn enter_frame(&mut self, app_surface: &AppSurface) {
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView) {
         let device = &app_surface.device;
         let queue = &app_surface.queue;
-        let frame_view = app_surface.get_current_frame_view(None);
-        if frame_view.is_none() {
-            return;
-        }
-        let (frame, view) = frame_view.unwrap();
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bufferless rpass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -181,6 +181,5 @@ impl Example for HDRImageView {
             rpass.draw(0..3, 0..1);
         }
         queue.submit(Some(encoder.finish()));
-        frame.present();
     }
 }

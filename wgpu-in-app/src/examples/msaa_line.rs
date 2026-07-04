@@ -10,7 +10,7 @@
 //! *   Vertices and Indices describe the two points that make up a line.
 
 use super::Example;
-use app_surface::{AppSurface, SurfaceFrame};
+use app_surface::AppSurface;
 
 use core::iter;
 use std::borrow::Cow;
@@ -237,7 +237,11 @@ impl Example for MSAALine {
         );
     }
 
-    fn enter_frame(&mut self, app_surface: &AppSurface) {
+    fn view_format(&self) -> Option<wgpu::TextureFormat> {
+        Some(self.config.format.add_srgb_suffix())
+    }
+
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView) {
         let device = &app_surface.device;
         let queue = &app_surface.queue;
         if self.rebuild_bundle {
@@ -254,18 +258,12 @@ impl Example for MSAALine {
                 MSAALine::create_multisampled_framebuffer(device, &self.config, self.sample_count);
             self.rebuild_bundle = false;
         }
-        let frame_view =
-            app_surface.get_current_frame_view(Some(self.config.format.add_srgb_suffix()));
-        if frame_view.is_none() {
-            return;
-        }
-        let (frame, view) = frame_view.unwrap();
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let rpass_color_attachment = if self.sample_count == 1 {
                 wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -276,11 +274,9 @@ impl Example for MSAALine {
             } else {
                 wgpu::RenderPassColorAttachment {
                     view: &self.multisampled_framebuffer,
-                    resolve_target: Some(&view),
+                    resolve_target: Some(view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        // Storing pre-resolve MSAA data is unnecessary if it isn't used later.
-                        // On tile-based GPU, avoid store can reduce your app's memory footprint.
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -297,6 +293,5 @@ impl Example for MSAALine {
         }
 
         queue.submit(iter::once(encoder.finish()));
-        frame.present();
     }
 }

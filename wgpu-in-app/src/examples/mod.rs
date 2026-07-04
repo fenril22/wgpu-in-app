@@ -1,9 +1,18 @@
-use app_surface::AppSurface;
+use app_surface::{AppSurface, SurfaceFrame};
 
 #[allow(dead_code)]
 pub trait Example {
     fn resize(&mut self, _app_surface: &AppSurface) {}
-    fn enter_frame(&mut self, app_surface: &AppSurface);
+    /// view_format: None uses default. msaa_line returns Some(format)
+    fn view_format(&self) -> Option<wgpu::TextureFormat> { None }
+    /// Render to an externally-provided view. Frame lifecycle managed by WgpuCanvas.
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView);
+    /// Backward compat (desktop etc.)
+    fn enter_frame(&mut self, app_surface: &AppSurface) {
+        let (frame, view) = app_surface.get_current_frame_view(self.view_format());
+        self.render(app_surface, &view);
+        frame.present();
+    }
 }
 
 pub struct Empty;
@@ -13,7 +22,7 @@ impl Empty {
     }
 }
 impl Example for Empty {
-    fn enter_frame(&mut self, _app_surface: &AppSurface) {}
+    fn render(&mut self, _app_surface: &AppSurface, _view: &wgpu::TextureView) {}
 }
 
 mod boids;

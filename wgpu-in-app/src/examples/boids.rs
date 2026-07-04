@@ -1,13 +1,15 @@
 //! copy from wgpu's example
 
 use super::Example;
-use app_surface::{AppSurface, SurfaceFrame};
+use app_surface::AppSurface;
 use core::mem;
 use rand::{
     SeedableRng,
     distributions::{Distribution, Uniform},
 };
+use log::info;
 use std::borrow::Cow;
+use std::sync::Mutex;
 use wgpu::util::DeviceExt;
 
 // number of boid particles to simulate
@@ -15,6 +17,10 @@ const NUM_PARTICLES: u32 = 1500;
 
 // number of single-particle calculations (invocations) in each gpu work group
 const PARTICLES_PER_GROUP: u32 = 16;
+
+/// Saved particle state for seamless fullscreen <-> floating transitions.
+/// Layout: [posx, posy, velx, vely] * NUM_PARTICLES
+static SAVED_PARTICLES: Mutex<Option<Vec<f32>>> = Mutex::new(None);
 
 #[allow(dead_code)]
 pub struct Boids {
@@ -25,6 +31,8 @@ pub struct Boids {
     render_pipeline: wgpu::RenderPipeline,
     work_group_count: u32,
     frame_num: usize,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
 }
 
 impl Boids {
@@ -104,7 +112,7 @@ impl Boids {
         let compute_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("compute"),
-                bind_group_layouts: &[Some(&compute_bind_group_layout)],
+                bind_group_layouts: &[&compute_bind_group_layout],
                 immediate_size: 0,
             });
 
@@ -166,16 +174,22 @@ impl Boids {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
 
-        // buffer for all particles data of type [(posx,posy,velx,vely),...]
-        let mut initial_particle_data = vec![0.0f32; (4 * NUM_PARTICLES) as usize];
-        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
-        let unif = Uniform::new_inclusive(-1.0, 1.0);
-        for particle_instance_chunk in initial_particle_data.chunks_mut(4) {
-            particle_instance_chunk[0] = unif.sample(&mut rng); // posx
-            particle_instance_chunk[1] = unif.sample(&mut rng); // posy
-            particle_instance_chunk[2] = unif.sample(&mut rng) * 0.1; // velx
-            particle_instance_chunk[3] = unif.sample(&mut rng) * 0.1; // vely
-        }
+        // Restore saved state or generate random initial data
+        let saved = SAVED_PARTICLES.lock().unwrap().take();
+        let has_saved = saved.is_some();
+        info!("Boids::new - saved state: {}", has_saved);
+        let initial_particle_data = saved.unwrap_or_else(|| {
+                let mut data = vec![0.0f32; (4 * NUM_PARTICLES) as usize];
+                let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+                let unif = Uniform::new_inclusive(-1.0, 1.0);
+                for chunk in data.chunks_mut(4) {
+                    chunk[0] = unif.sample(&mut rng); // posx
+                    chunk[1] = unif.sample(&mut rng); // posy
+                    chunk[2] = unif.sample(&mut rng) * 0.1; // velx
+                    chunk[3] = unif.sample(&mut rng) * 0.1; // vely
+                }
+                data
+            });
 
         // creates two buffers of particle data each of size NUM_PARTICLES
         // the two buffers alternate as dst and src for each frame
@@ -188,7 +202,8 @@ impl Boids {
                     contents: bytemuck::cast_slice(&initial_particle_data),
                     usage: wgpu::BufferUsages::VERTEX
                         | wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST,
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 }),
             );
         }
@@ -228,30 +243,63 @@ impl Boids {
             render_pipeline,
             work_group_count,
             frame_num: 0,
+            device: device.clone(),
+            queue: app_surface.queue.clone(),
         }
     }
 }
 
+impl Drop for Boids {
+    fn drop(&mut self) {
+        info!("Boids::drop - frame_num={}", self.frame_num);
+        // Read back the latest particle buffer from GPU to CPU and save it.
+        // The "dst" buffer (frame_num+1)%2 has the most recent compute output.
+        let src_idx = (self.frame_num + 1) % 2;
+        let src_buf = &self.particle_buffers[src_idx];
+        let buf_size = (NUM_PARTICLES * 16) as u64; // 4 floats * 4 bytes * NUM_PARTICLES
+
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Boids staging readback"),
+            size: buf_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(src_buf, 0, &staging, 0, buf_size);
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+
+        let data = slice.get_mapped_range();
+        let floats: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+
+        info!("Boids::drop - saved {} floats, first 4: {:?}", floats.len(), &floats[..4]);
+        *SAVED_PARTICLES.lock().unwrap() = Some(floats);
+    }
+}
+
 impl Example for Boids {
-    fn enter_frame(&mut self, app_surface: &AppSurface) {
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView) {
         let device = &app_surface.device;
         let queue = &app_surface.queue;
-        let frame_view = app_surface.get_current_frame_view(None);
-        if frame_view.is_none() {
-            return;
-        }
-        let (frame, view) = frame_view.unwrap();
         {
             // create render pass descriptor and its color attachments
             let color_attachments = [Some(wgpu::RenderPassColorAttachment {
-                view: &view,
+                view,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
                         r: 0.0,
                         g: 0.0,
                         b: 0.0,
-                        a: 0.8,
+                        a: 0.0,
                     }),
                     store: wgpu::StoreOp::Store,
                 },
@@ -298,7 +346,6 @@ impl Example for Boids {
             // done
             queue.submit(Some(command_encoder.finish()));
         }
-        frame.present();
         // update frame count
         self.frame_num += 1;
     }

@@ -349,6 +349,7 @@ async fn create_iasdq_context(
 
     config.view_formats = view_formats;
     config.format = format;
+    config.usage |= wgpu::TextureUsages::COPY_SRC;
 
     surface.configure(&device, &config);
 

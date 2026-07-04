@@ -29,6 +29,9 @@ winit.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc.workspace = true
+objc.workspace = true
+metal.workspace = true
+wgpu-hal.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]
 app-surface = { workspace = true, features = [] }

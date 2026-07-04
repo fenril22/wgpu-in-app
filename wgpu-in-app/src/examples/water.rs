@@ -1,7 +1,7 @@
 //! copy from wgpu's example
 
 use super::{Example, point_gen};
-use app_surface::{AppSurface, SurfaceFrame};
+use app_surface::AppSurface;
 
 use bytemuck::{Pod, Zeroable};
 use core::{f32::consts, iter, mem};
@@ -252,14 +252,14 @@ impl Water {
         let water_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water"),
-                bind_group_layouts: &[Some(&water_bind_group_layout)],
+                bind_group_layouts: &[&water_bind_group_layout],
                 immediate_size: 0,
             });
 
         let terrain_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("terrain"),
-                bind_group_layouts: &[Some(&terrain_bind_group_layout)],
+                bind_group_layouts: &[&terrain_bind_group_layout],
                 immediate_size: 0,
             });
 
@@ -392,8 +392,8 @@ impl Water {
             depth_stencil: Some(wgpu::DepthStencilState {
                 // We don't use stencil.
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Less,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -430,8 +430,8 @@ impl Water {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -670,7 +670,7 @@ impl Example for Water {
     }
 
     #[allow(clippy::eq_op)]
-    fn enter_frame(&mut self, app_surface: &AppSurface) {
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView) {
         let device = &app_surface.device;
         let queue = &app_surface.queue;
         // Increment frame count regardless of if we draw.
@@ -705,11 +705,6 @@ impl Example for Water {
             label: Some("Main Command Encoder"),
         });
 
-        let frame_view = app_surface.get_current_frame_view(None);
-        if frame_view.is_none() {
-            return;
-        }
-        let (frame, view) = frame_view.unwrap();
         // First pass: render the reflection.
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -723,8 +718,6 @@ impl Example for Water {
                     },
                     depth_slice: None,
                 })],
-                // We still need to use the depth buffer here
-                // since the pipeline requires it.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_buffer,
                     depth_ops: Some(wgpu::Operations {
@@ -740,13 +733,12 @@ impl Example for Water {
             rpass.set_vertex_buffer(0, self.terrain_vertex_buf.slice(..));
             rpass.draw(0..self.terrain_vertex_count as u32, 0..1);
         }
-        // Terrain right side up. This time we need to use the
-        // depth values, so we must use StoreOp::Store.
+        // Terrain right side up.
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(back_color),
@@ -769,13 +761,12 @@ impl Example for Water {
             rpass.set_vertex_buffer(0, self.terrain_vertex_buf.slice(..));
             rpass.draw(0..self.terrain_vertex_count as u32, 0..1);
         }
-        // Render the water. This reads from the depth buffer, but does not write
-        // to it, so it cannot be in the same render pass.
+        // Render the water.
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -798,6 +789,5 @@ impl Example for Water {
         }
 
         queue.submit(iter::once(encoder.finish()));
-        frame.present()
     }
 }

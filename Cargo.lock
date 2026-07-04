@@ -2600,12 +2600,15 @@ dependencies = [
  "libc",
  "log",
  "log-panics",
+ "metal",
  "noise",
+ "objc",
  "rand",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+ "wgpu-hal",
  "winit",
 ]
 

@@ -1,7 +1,7 @@
 //! copy from wgpu's example
 
 use super::Example;
-use app_surface::{AppSurface, SurfaceFrame};
+use app_surface::AppSurface;
 use bytemuck::{Pod, Zeroable};
 use core::mem::size_of;
 use wgpu::util::DeviceExt;
@@ -142,7 +142,7 @@ impl Cube {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[&bind_group_layout],
             immediate_size: 0,
         });
 
@@ -324,21 +324,16 @@ impl Example for Cube {
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(mx_ref));
     }
 
-    fn enter_frame(&mut self, app_surface: &AppSurface) {
+    fn render(&mut self, app_surface: &AppSurface, view: &wgpu::TextureView) {
         let device = &app_surface.device;
         let queue = &app_surface.queue;
-        let frame_view = app_surface.get_current_frame_view(None);
-        if frame_view.is_none() {
-            return;
-        }
-        let (frame, view) = frame_view.unwrap();
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -347,7 +342,6 @@ impl Example for Cube {
                             b: 0.3,
                             a: 1.0,
                         }),
-                        // load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -368,6 +362,5 @@ impl Example for Cube {
             }
         }
         queue.submit(Some(encoder.finish()));
-        frame.present();
     }
 }

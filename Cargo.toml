@@ -26,6 +26,10 @@ libc = { version = "0.2", default-features = false }
 objc2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
+objc = "0.2.7"
+core-graphics-types = "0.2"
+metal = "0.33"
+wgpu-hal = { version = "29", features = ["metal"] }
 
 # android target
 android_logger = "0.15"
